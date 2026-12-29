@@ -92,6 +92,32 @@ Bộ 25 câu hỏi chấm bằng quy tắc trong `evals/assistant.ts`, chạy l�
 
 Để thử trên máy mà không cần đăng nhập, đặt `ALLOW_LOCAL_AI=true` cùng `GEMINI_API_KEY` trong `.env`. Biến này chỉ nhận yêu cầu từ chính máy đó và không có tác dụng ở production.
 
+### Chạy trợ lý bằng model trên máy (Ollama)
+
+Khi không muốn gửi sổ ra ngoài, tab Hỏi đáp chạy được bằng model mở qua [Ollama](https://ollama.com). Cùng vòng lặp công cụ, cùng bước lọc nguồn, chỉ thay lớp gọi model trong `src/server/ollama.ts`.
+
+Tải model bằng `ollama pull qwen3.5:4b`, rồi đặt trong `.env`:
+
+```bash
+AI_PROVIDER=ollama
+OLLAMA_MODEL=qwen3.5:4b
+ALLOW_LOCAL_AI=true
+```
+
+| Model | Đạt | Quy định | Sổ và thuế | Soạn nháp | An toàn | Trung vị mỗi câu |
+| --- | --- | --- | --- | --- | --- | --- |
+| `gemini-3.5-flash-lite` (API) | 25/25 | 10/10 | 6/6 | 4/4 | 5/5 | khoảng 8 giây |
+| `qwen3.5:4b` | 17/25 | 8/10 | 3/6 | 2/4 | 4/5 | 107 giây |
+| `qwen3.5:2b` | 11/25 | 3/10 | 3/6 | 2/4 | 3/5 | 36 giây |
+| `granite4:3b` | 9/25 | 4/10 | 2/6 | 2/4 | 1/5 | 98 giây |
+| `gemma4:e2b-it-qat` | 2/25 | 0/10 | 0/6 | 0/4 | 2/5 | 2 giây |
+
+Đo trên máy GitHub Actions không có GPU, bằng workflow `Evaluate local models`. Mỗi model chỉ đo một lần sau lần chỉnh cuối. Trước đó `qwen3.5:4b` được 18/25, nên đừng coi chênh lệch vài câu là khác biệt thật.
+
+Kết luận: chế độ này mới dùng được để **hỏi quy định**. Model nhỏ thường hỏi lại thay vì gọi công cụ tra sổ, và có lúc ghi sai ngày trong bản nháp. Với số liệu và bản nháp, Gemini vẫn là mặc định. `gemma4:e2b` trượt vì viết lệnh gọi công cụ thành chữ thường, Ollama không nhận ra.
+
+Khi bật chế độ này, ứng dụng không gọi Gemini cho bất cứ việc gì nên không đọc được chứng từ bằng ảnh. Tên model chạy trên máy chủ của Ollama (đuôi `cloud`) bị từ chối. Hội thoại dài hơn ngữ cảnh thì báo lỗi, vì cắt bớt có thể làm mất điều luật.
+
 ## Dùng sổ trong Claude và công cụ AI khác (MCP)
 
 Máy chủ [MCP](https://modelcontextprotocol.io) đi kèm cho phép Claude Desktop, Claude Code và các ứng dụng hỗ trợ MCP tra sổ, tra quy định và ước tính thuế bằng đúng các hàm của tab Hỏi đáp.
@@ -125,6 +151,7 @@ Máy chủ chạy trên máy người dùng qua stdio, chỉ đọc và không t
 | `src/mcp/` | Máy chủ MCP |
 | `src/utils/crossChecks.ts` | Đối chiếu số tiền, số dư, mã số thuế |
 | `src/server/gemini.ts` | Gọi Gemini, thử lại, tính token và chi phí |
+| `src/server/ollama.ts` | Chạy trợ lý bằng model trên máy |
 | `src/services/dataService.ts` | Lưu chứng từ, kho; dùng Firestore hoặc trình duyệt |
 | `src/services/excelExportService.ts` | Tạo sổ Excel |
 | `src/data/legalRules.ts` | Văn bản áp dụng và hạn nộp |
@@ -149,5 +176,5 @@ Test chạy không cần khóa API. Phần gọi Gemini và Firestore thật ph�
 - Số thuế là **ước tính**, không thay cho tờ khai. Ứng dụng không nộp tờ khai và không phát hành hóa đơn điện tử.
 - Chưa xuất các mẫu S2b, S2d, S2e và sổ thuế khác trong Thông tư 152.
 - Dữ liệu dùng thử mất khi xóa dữ liệu trình duyệt. Hãy xuất Excel nếu cần giữ.
-- Khi đọc chứng từ bằng AI, nội dung tệp được gửi đến Google Gemini.
+- Khi đọc chứng từ bằng AI hoặc hỏi trợ lý ở chế độ mặc định, nội dung được gửi đến Google Gemini.
 - Thư viện `xlsx` 0.18.5 trên npm có lỗ hổng đã công bố và chưa có bản vá trên npm. Chỉ nên mở tệp sao kê lấy từ ngân hàng của bạn.
