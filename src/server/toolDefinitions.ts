@@ -59,3 +59,18 @@ export const TOOLS = [
     },
   },
 ];
+
+/** Khai báo công cụ viết theo kiểu Gemini (type viết hoa); MCP và Ollama dùng JSON Schema chuẩn (viết thường). */
+export function toJsonSchema(schema: any): any {
+  if (Array.isArray(schema)) return schema.map(toJsonSchema);
+  if (!schema || typeof schema !== 'object') return schema;
+  const { type, properties, ...rest } = schema;
+  return {
+    ...(type && { type: type.toLowerCase() }),
+    ...rest,
+    ...(properties && {
+      properties: Object.fromEntries(Object.entries(properties).map(([name, value]) => [name, toJsonSchema(value)])),
+      additionalProperties: false,
+    }),
+  };
+}

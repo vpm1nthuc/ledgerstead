@@ -1,6 +1,7 @@
 /**
  * Đánh giá trợ lý trên sổ mẫu với ngày cố định. Chấm bằng quy tắc, không dùng mô hình để chấm.
  *   npm run eval:assistant -- --model gemini-3.5-flash-lite
+ *   npm run eval:assistant -- --provider ollama --model qwen3.5:4b   (chạy lại lệnh này để làm tiếp nếu bị ngắt)
  */
 import 'dotenv/config';
 import fs from 'node:fs';
@@ -11,6 +12,7 @@ import { GoogleGenAI } from '@google/genai';
 import { buildSampleWorkspace } from '../src/data/sampleWorkspace';
 import { runAssistant } from '../src/server/assistant';
 import { AiUsage } from '../src/server/gemini';
+import { createOllama, isCloudModel } from '../src/server/ollama';
 import { searchRegulations } from '../src/server/retrieval';
 import { AssistantAnswer, askAssistant } from '../src/services/assistantClient';
 import { BookEntry } from '../src/types';
@@ -21,6 +23,7 @@ const { values: args } = parseArgs({
     model: { type: 'string', default: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite' },
     rpm: { type: 'string', default: '12' },
     only: { type: 'string' },
+    provider: { type: 'string', default: 'gemini' },
   },
 });
 
@@ -97,11 +100,15 @@ function grade(c: Case, a: AssistantAnswer): string[] {
   return failures;
 }
 
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+const isLocal = args.provider === 'ollama';
+if (isLocal && isCloudModel(args.model!)) throw new Error('Hãy chọn model chạy trên máy.');
+const ai = isLocal ? createOllama({ url: process.env.OLLAMA_URL || undefined }) : new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+const limits = isLocal ? { timeoutMs: 15 * 60_000, maxAttempts: 1 } : {};
 let nextSlot = 0;
 const cases = CASES.filter((c) => !args.only || args.only.split(',').includes(c.id));
-const results = await Promise.all(
-  cases.map(async (c) => {
+type Result = Case & { answer: AssistantAnswer | null; failures: string[]; usage: AiUsage[]; seconds: number };
+
+async function runCase(c: Case): Promise<Result> {
     const usage: AiUsage[] = [];
     const startedAt = { t: 0 };
     let waited = 0;
@@ -109,13 +116,13 @@ const results = await Promise.all(
       const { answer } = await askAssistant(c.question, [], context, TODAY, async (body: any) => {
         for (let attempt = 1; ; attempt++) {
           const at = Math.max(Date.now(), nextSlot);
-          nextSlot = at + 60_000 / Number(args.rpm);
+          nextSlot = isLocal ? 0 : at + 60_000 / Number(args.rpm);
           const pause = at - Date.now();
           await new Promise((r) => setTimeout(r, pause));
           if (!startedAt.t) startedAt.t = Date.now();
           else waited += pause;
           try {
-            const { usage: used, ...turn } = await runAssistant({ ai, model: args.model!, contents: body.contents, today: body.today, owner: body.owner });
+            const { usage: used, ...turn } = await runAssistant({ ai, model: args.model!, contents: body.contents, today: body.today, owner: body.owner, ...limits });
             usage.push(...used);
             return { ...turn, usage: used };
           } catch (error: any) {
@@ -129,8 +136,27 @@ const results = await Promise.all(
     } catch (error: any) {
       return { ...c, answer: null, failures: [`lỗi: ${String(error?.message).slice(0, 160)}`], usage, seconds: 0 };
     }
-  })
-);
+}
+
+const resultsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'results');
+const slug = args.model!.replace(/[^\w.-]/g, '-');
+
+/** Model trên CPU mất vài phút mỗi câu: chạy lần lượt để số đo không bị lẫn, lưu từng câu để làm tiếp được. */
+async function runInOrder(): Promise<Result[]> {
+  const file = path.join(resultsDir, `.dang-chay-${slug}.json`);
+  const done: Record<string, Pick<Result, 'answer' | 'usage' | 'seconds'>> = !args.only && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  const out: Result[] = [];
+  for (const c of cases) {
+    const saved = done[c.id];
+    const r = saved?.answer ? { ...c, ...saved, failures: grade(c, saved.answer) } : await runCase(c);
+    out.push(r);
+    done[c.id] = { answer: r.answer, usage: r.usage, seconds: r.seconds };
+    if (!args.only) fs.writeFileSync(file, JSON.stringify(done));
+    console.log(`${out.length}/${cases.length} ${r.failures.length ? '✗' : '✓'} ${c.id} ${r.seconds.toFixed(0)}s ${r.failures.join('; ')}`);
+  }
+  return out;
+}
+const results = isLocal ? await runInOrder() : await Promise.all(cases.map(runCase));
 
 const groups = [...new Set(CASES.map((c) => c.group))];
 const passed = (rs: typeof results) => rs.filter((r) => r.failures.length === 0).length;
@@ -142,15 +168,15 @@ const report = {
   total: results.length,
   groups: Object.fromEntries(groups.map((g) => [g, `${passed(results.filter((r) => r.group === g))}/${results.filter((r) => r.group === g).length}`])),
   retrievalHitAt4: `${withSource.filter((c) => searchRegulations(c.question).some((p) => c.cites!.includes(p.id))).length}/${withSource.length}`,
+  secondsPerQuestionP50: Number(percentile(results.map((r) => r.seconds), 50)?.toFixed(1)),
   modelLatencyMsP50: percentile(results.flatMap((r) => r.usage.map((u) => u.latencyMs)), 50),
   callsPerQuestion: Number((results.reduce((a, r) => a + r.usage.length, 0) / results.length).toFixed(1)),
   costUsdPer1000Questions: Number(((results.reduce((a, r) => a + r.usage.reduce((x, u) => x + (u.costUsd ?? 0), 0), 0) / results.length) * 1000).toFixed(2)),
   cases: results.map((r) => ({ id: r.id, group: r.group, question: r.question, passed: r.failures.length === 0, failures: r.failures, answer: r.answer?.text ?? null, citations: r.answer?.citations.map((c) => c.id) ?? [], tools: r.answer?.toolsUsed ?? [] })),
 };
 if (!args.only) {
-  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'results');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, `assistant-${args.model}.json`), JSON.stringify(report, null, 1) + '\n');
+  fs.mkdirSync(resultsDir, { recursive: true });
+  fs.writeFileSync(path.join(resultsDir, `assistant-${slug}.json`), JSON.stringify(report, null, 1) + '\n');
 }
 const { cases: _cases, ...head } = report;
 console.log(head);

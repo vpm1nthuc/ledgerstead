@@ -9,7 +9,7 @@
     "build:demo": "vite build --base=./ --outDir=dist-demo",
     "start": "node dist/server.cjs",
     "preview": "vite preview",
-    "test": "node --import tsx --import ./tests/setup.ts --test tests/app.test.ts tests/bookkeeping.test.ts tests/extraction.test.ts tests/assistant.test.ts tests/mcp.test.ts",
+    "test": "node --import tsx --import ./tests/setup.ts --test tests/app.test.ts tests/bookkeeping.test.ts tests/extraction.test.ts tests/assistant.test.ts tests/mcp.test.ts tests/ollama.test.ts",
     "lint": "tsc --noEmit",
     "eval": "tsx evals/run.ts",
     "eval:assistant": "tsx evals/assistant.ts",

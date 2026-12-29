@@ -5,14 +5,14 @@ import { EntryDraft, runLedgerTool, ToolContext } from './assistantTools';
 
 export type AiAccess = 'off' | 'login' | 'open';
 
-/** Bản tĩnh không có máy chủ nên mọi lỗi đều coi là không có AI. */
-export async function getAiAccess(): Promise<AiAccess> {
+/** Bản tĩnh không có máy chủ nên mọi lỗi đều coi là không có AI. isLocal: máy chủ dùng model chạy tại chỗ, không gửi cho Gemini. */
+export async function getAiAccess(): Promise<{ access: AiAccess; isLocal: boolean }> {
   try {
     const res = await fetch('/api/health');
-    const { ai } = await res.json();
-    return ai === 'login' || ai === 'open' ? ai : 'off';
+    const { ai, aiLocal } = await res.json();
+    return { access: ai === 'login' || ai === 'open' ? ai : 'off', isLocal: aiLocal === true };
   } catch {
-    return 'off';
+    return { access: 'off', isLocal: false };
   }
 }
 

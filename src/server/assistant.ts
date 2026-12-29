@@ -87,10 +87,12 @@ interface RunOptions {
   contents: Content[];
   today: string;
   owner?: LedgerOwner;
+  timeoutMs?: number;
+  maxAttempts?: number;
 }
 
 /** Chạy tới khi mô hình trả lời xong hoặc cần công cụ phía trình duyệt. */
-export async function runAssistant({ ai, model, contents, today, owner }: RunOptions): Promise<AssistantTurn> {
+export async function runAssistant({ ai, model, contents, today, owner, timeoutMs, maxAttempts }: RunOptions): Promise<AssistantTurn> {
   const append: Content[] = [];
   const usage: AiUsage[] = [];
 
@@ -98,12 +100,14 @@ export async function runAssistant({ ai, model, contents, today, owner }: RunOpt
     const { response, usage: used } = await callGemini({
       ai,
       model,
+      timeoutMs,
+      maxAttempts,
       contents: [...contents, ...append],
       config: { systemInstruction: buildInstruction(today, owner), tools: [{ functionDeclarations: TOOLS as any }] },
     });
     usage.push(used);
     const reply = response.candidates?.[0]?.content;
-    if (!reply?.parts?.length) throw new Error('Gemini AI không trả về nội dung.');
+    if (!reply?.parts?.length) throw new Error('Model không trả về nội dung.');
     append.push({ role: 'model', parts: reply.parts });
 
     const calls = reply.parts.flatMap((p) => (p.functionCall ? [p.functionCall] : []));

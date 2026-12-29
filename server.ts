@@ -22,6 +22,7 @@ import {
 } from './src/server/extraction';
 import { parseContents, runAssistant } from './src/server/assistant';
 import { AiUsage, generateJson } from './src/server/gemini';
+import { createOllama, DEFAULT_CONTEXT_TOKENS, isCloudModel } from './src/server/ollama';
 import { validateTaxCode } from './src/utils/validation';
 
 export { parseDeterministicAmount };
@@ -32,6 +33,30 @@ function resolveGeminiModel(): string {
   const model = process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
   // Chủ dự án không cho dùng gemini-3.7-flash
   return model === 'gemini-3.7-flash' ? DEFAULT_GEMINI_MODEL : model;
+}
+
+/** AI_PROVIDER=ollama: trợ lý chạy bằng model trên máy này. Khi đó không gọi Gemini cho bất cứ việc gì. */
+const usesLocalModel = () => process.env.AI_PROVIDER === 'ollama';
+const geminiKey = () => (usesLocalModel() ? undefined : process.env.GEMINI_API_KEY);
+const missingGemini = () =>
+  usesLocalModel()
+    ? 'Máy chủ đang dùng model chạy tại chỗ nên không gửi ảnh, PDF cho Gemini. Hãy nhập tay hoặc dùng tệp Excel, CSV.'
+    : 'Chưa cấu hình khóa bảo mật GEMINI_API_KEY trên hệ thống máy chủ.';
+
+function resolveAssistantModel() {
+  if (!usesLocalModel()) {
+    const apiKey = process.env.GEMINI_API_KEY;
+    return apiKey ? { ai: new GoogleGenAI({ apiKey }), model: resolveGeminiModel() } : null;
+  }
+  const model = process.env.OLLAMA_MODEL?.trim();
+  if (!model || isCloudModel(model)) return null;
+  return {
+    ai: createOllama({ url: process.env.OLLAMA_URL || undefined, contextTokens: Number(process.env.OLLAMA_CONTEXT_TOKENS) || DEFAULT_CONTEXT_TOKENS }),
+    model,
+    // Máy không có GPU cần vài phút cho một lượt; hết giờ mà thử lại thì chỉ chờ lâu gấp đôi.
+    timeoutMs: 10 * 60_000,
+    maxAttempts: 1,
+  };
 }
 
 /** Một dòng JSON cho mỗi lần gọi AI để Cloud Logging lọc và cộng được. Không ghi nội dung chứng từ. */
@@ -173,7 +198,8 @@ app.get('/api/health', (req, res) => {
     commitSha,
     buildTime,
     // off: chưa có khóa, open: dùng AI không cần đăng nhập (chỉ khi chạy trên máy mình), login: phải đăng nhập
-    ai: !process.env.GEMINI_API_KEY ? 'off' : isLocalAiAllowed(req) ? 'open' : 'login',
+    ai: !resolveAssistantModel() ? 'off' : isLocalAiAllowed(req) ? 'open' : 'login',
+    aiLocal: usesLocalModel(),
   });
 });
 
@@ -979,11 +1005,11 @@ app.post('/api/extract-document', async (req, res) => {
     }
 
     // 6. Validation: API Key & Model for Gemini interpretation
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = geminiKey();
     if (!apiKey) {
       return res.status(500).json({
         success: false,
-        error: 'Chưa cấu hình khóa bảo mật GEMINI_API_KEY trên hệ thống máy chủ.',
+        error: missingGemini(),
       });
     }
     
@@ -1061,13 +1087,12 @@ app.post(
     if (!contents || !/^\d{4}-\d{2}-\d{2}$/.test(today)) {
       return res.status(400).json({ success: false, error: 'Nội dung hội thoại không hợp lệ hoặc quá dài. Hãy bắt đầu cuộc trò chuyện mới.' });
     }
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) return res.status(503).json({ success: false, error: 'Máy chủ chưa cấu hình trợ lý.' });
+    const assistant = resolveAssistantModel();
+    if (!assistant) return res.status(503).json({ success: false, error: 'Máy chủ chưa cấu hình trợ lý.' });
 
     try {
       const { usage, ...turn } = await runAssistant({
-        ai: new GoogleGenAI({ apiKey }),
-        model: resolveGeminiModel(),
+        ...assistant,
         contents,
         today,
         owner: req.body?.owner && typeof req.body.owner === 'object' ? req.body.owner : undefined,
@@ -1138,11 +1163,11 @@ app.post('/api/extract-certificate', async (req, res) => {
       });
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = geminiKey();
     if (!apiKey) {
       return res.status(500).json({
         success: false,
-        error: 'Chưa cấu hình khóa bảo mật GEMINI_API_KEY trên hệ thống máy chủ.',
+        error: missingGemini(),
       });
     }
 

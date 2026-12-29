@@ -9,6 +9,7 @@ interface AssistantTabProps {
   entries: BookEntry[];
   profile: BusinessProfile;
   onOpenDraft: (draft: EntryDraft) => void;
+  isLocalModel: boolean;
 }
 type Message = { question: string; answer?: AssistantAnswer; error?: string };
 
@@ -43,7 +44,7 @@ function AnswerText({ text }: { text: string }) {
   );
 }
 
-export const AssistantTab: React.FC<AssistantTabProps> = ({ entries, profile, onOpenDraft }) => {
+export const AssistantTab: React.FC<AssistantTabProps> = ({ entries, profile, onOpenDraft, isLocalModel }) => {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [isBusy, setIsBusy] = useState(false);
@@ -83,7 +84,10 @@ export const AssistantTab: React.FC<AssistantTabProps> = ({ entries, profile, on
         <div>
           <h1 className="text-xl font-bold text-slate-900">Hỏi về sổ và quy định thuế</h1>
           <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-            Câu hỏi và số liệu liên quan được gửi tới Google Gemini. Trợ lý có thể sai, hãy mở nguồn để đối chiếu.
+            {isLocalModel
+              ? 'Trợ lý chạy bằng model trên máy chủ này, không gửi dữ liệu cho Google. Mỗi câu có thể mất vài phút.'
+              : 'Câu hỏi và số liệu liên quan được gửi tới Google Gemini.'}{' '}
+            Trợ lý có thể sai, hãy mở nguồn để đối chiếu.
           </p>
         </div>
         {messages.length > 0 && (
