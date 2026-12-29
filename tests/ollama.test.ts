@@ -11,12 +11,16 @@ const sample = buildSampleWorkspace(new Date(2026, 11, 24));
 const context = { entries: sample.bookEntries, profile: sample.profile! };
 
 /** Ollama giả: trả lần lượt các câu trả lời và giữ lại yêu cầu đã nhận. */
-function fakeOllama(replies: Array<{ message?: object; prompt_eval_count?: number; error?: string; status?: number }>) {
+function fakeOllama(replies: Array<{ message?: any; prompt_eval_count?: number; done_reason?: string; error?: string; status?: number }>) {
   const requests: any[] = [];
   const send = (async (url: URL, init: any) => {
     requests.push({ url: String(url), body: JSON.parse(init.body) });
-    const { status = 200, ...body } = replies.shift()!;
-    return new Response(JSON.stringify(body), { status });
+    const { status = 200, message, ...last } = replies.shift()!;
+    if (last.error) return new Response(JSON.stringify(last), { status });
+    // Gửi từng ký tự một dòng và cắt giữa byte, như luồng thật có thể bị cắt ở bất kỳ đâu.
+    const lines = [...[...message.content].map((c) => ({ message: { content: c }, done: false })), { message: { ...message, content: '' }, ...last, done: true }];
+    const bytes = new TextEncoder().encode(lines.map((l) => JSON.stringify(l) + '\n').join(''));
+    return new Response(new ReadableStream({ start(c) { for (let i = 0; i < bytes.length; i += 7) c.enqueue(bytes.slice(i, i + 7)); c.close(); } }));
   }) as unknown as typeof fetch;
   return { requests, ai: createOllama({ fetch: send }) };
 }
@@ -40,6 +44,7 @@ describe('Trợ lý chạy bằng Ollama', () => {
     const last = requests.at(-1).body;
     assert.deepStrictEqual(last.messages.map((m: any) => m.role), ['system', 'user', 'assistant', 'tool', 'assistant', 'tool']);
     assert.strictEqual(last.messages[3].tool_name, 'search_regulations');
+    assert.ok(last.messages[3].content.endsWith('ví dụ [tt152-d3-k2].') && !last.messages[5].content.includes('ngoặc vuông'));
     assert.strictEqual(last.tools[0].function.parameters.type, 'object');
     assert.strictEqual(last.options.num_ctx, 8192);
     assert.ok(requests.every((r) => r.url === 'http://127.0.0.1:11434/api/chat'));
@@ -54,6 +59,11 @@ describe('Trợ lý chạy bằng Ollama', () => {
   it('báo lỗi khi ngữ cảnh đầy thay vì trả lời thiếu', async () => {
     const { ai } = fakeOllama([{ ...say('...'), prompt_eval_count: 8192 }]);
     await assert.rejects(ask(ai, 'Câu hỏi'), /dài hơn ngữ cảnh/);
+  });
+
+  it('không coi câu trả lời bị cắt là câu trả lời', async () => {
+    const { ai } = fakeOllama([{ ...say('lặp lặp lặp'), done_reason: 'length' }]);
+    await assert.rejects(ask(ai, 'Câu hỏi'), /bị cắt/);
   });
 
   it('chuyển nguyên lỗi của Ollama, ví dụ chưa tải model', async () => {

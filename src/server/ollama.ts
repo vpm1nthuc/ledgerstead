@@ -17,6 +17,8 @@ interface OllamaMessage {
 }
 
 export const DEFAULT_CONTEXT_TOKENS = 8192;
+/** Model nhỏ đôi khi lặp mãi một đoạn; câu trả lời bình thường ngắn hơn mức này nhiều. */
+const MAX_ANSWER_TOKENS = 1500;
 
 /** Ollama cũng chạy được model trên máy chủ của họ. Chế độ này hứa dữ liệu không rời máy nên phải chặn. */
 export const isCloudModel = (model: string) => /[:-]cloud$/i.test(model.trim());
@@ -36,11 +38,39 @@ export function toOllamaMessages(contents: Content[], system?: string): OllamaMe
       continue;
     }
     for (const p of parts) {
-      if (p.functionResponse) messages.push({ role: 'tool', tool_name: p.functionResponse.name, content: JSON.stringify(p.functionResponse.response ?? {}) });
+      const result = p.functionResponse;
+      if (!result) continue;
+      // Model nhỏ hay quên quy tắc dẫn nguồn ở đầu hội thoại, nên nhắc lại ngay cạnh các đoạn quy định.
+      const firstId = (result.response as any)?.passages?.[0]?.id;
+      const reminder = firstId ? `\n\nKhi trả lời, sau mỗi ý phải ghi mã đoạn (id) đã dùng trong ngoặc vuông, ví dụ [${firstId}].` : '';
+      messages.push({ role: 'tool', tool_name: result.name, content: JSON.stringify(result.response ?? {}) + reminder });
     }
     if (text) messages.push({ role: 'user', content: text });
   }
   return messages;
+}
+
+/** Gộp các mẩu trả lời. Phải đọc theo luồng vì fetch của Node tự ngắt khi chờ phản hồi quá 5 phút. */
+async function readStream(response: Response) {
+  const total = { content: '', toolCalls: [] as any[], inputTokens: 0, outputTokens: 0, doneReason: '', isDone: false };
+  const decoder = new TextDecoder();
+  let rest = '';
+  const take = (line: string) => {
+    if (!line.trim()) return;
+    const chunk = JSON.parse(line);
+    if (chunk.error) throw new Error(`Ollama: ${chunk.error}`);
+    total.content += chunk.message?.content ?? '';
+    total.toolCalls.push(...(chunk.message?.tool_calls ?? []));
+    if (chunk.done) Object.assign(total, { inputTokens: chunk.prompt_eval_count ?? 0, outputTokens: chunk.eval_count ?? 0, doneReason: chunk.done_reason ?? '', isDone: true });
+  };
+  for await (const bytes of response.body as unknown as AsyncIterable<Uint8Array>) {
+    const lines = (rest + decoder.decode(bytes, { stream: true })).split('\n');
+    rest = lines.pop()!;
+    lines.forEach(take);
+  }
+  take(rest);
+  if (!total.isDone) throw new Error('Ollama ngắt giữa chừng.');
+  return total;
 }
 
 /** Bọc Ollama bằng đúng phần giao diện của GoogleGenAI mà trợ lý dùng, để vòng lặp công cụ chỉ có một bản. */
@@ -54,29 +84,31 @@ export function createOllama({ url = 'http://127.0.0.1:11434', contextTokens = D
       signal: config?.abortSignal,
       body: JSON.stringify({
         model,
-        stream: false,
+        stream: true,
         think: false,
         keep_alive: '30m',
         messages: toOllamaMessages(contents, config?.systemInstruction),
         tools: declarations.map((d: any) => ({ type: 'function', function: { ...d, parameters: toJsonSchema(d.parameters) } })),
-        options: { num_ctx: contextTokens, temperature: 0 },
+        options: { num_ctx: contextTokens, num_predict: MAX_ANSWER_TOKENS, temperature: 0 },
       }),
     });
-    const data: any = await response.json().catch(() => null);
-    if (!response.ok || !data?.message) {
-      throw Object.assign(new Error(`Ollama: ${data?.error || `HTTP ${response.status}`}`), { status: response.status });
+    if (!response.ok) {
+      const { error } = (await response.json().catch(() => null)) ?? {};
+      throw Object.assign(new Error(`Ollama: ${error || `HTTP ${response.status}`}`), { status: response.status });
     }
+    const reply = await readStream(response);
     // Thà báo lỗi còn hơn trả lời thiếu hướng dẫn hoặc thiếu điều luật vì ngữ cảnh đã bị cắt.
-    if ((data.prompt_eval_count ?? 0) + (data.eval_count ?? 0) >= contextTokens) {
+    if (reply.inputTokens + reply.outputTokens >= contextTokens) {
       throw new Error('Hội thoại dài hơn ngữ cảnh của model. Hãy bắt đầu cuộc trò chuyện mới.');
     }
+    if (reply.doneReason === 'length') throw new Error('Model trả lời quá dài và bị cắt.');
     const parts: Part[] = [
-      ...(data.message.content ? [{ text: data.message.content }] : []),
-      ...(data.message.tool_calls ?? []).map((c: any) => ({ functionCall: { name: c.function?.name, args: c.function?.arguments ?? {} } })),
+      ...(reply.content ? [{ text: reply.content }] : []),
+      ...reply.toolCalls.map((c: any) => ({ functionCall: { name: c.function?.name, args: c.function?.arguments ?? {} } })),
     ];
     return {
       candidates: [{ content: { role: 'model', parts } }],
-      usageMetadata: { promptTokenCount: data.prompt_eval_count, candidatesTokenCount: data.eval_count },
+      usageMetadata: { promptTokenCount: reply.inputTokens, candidatesTokenCount: reply.outputTokens },
     } as GenerateContentResponse;
   };
   return { models: { generateContent } } as unknown as Pick<GoogleGenAI, 'models'>;
