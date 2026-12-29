@@ -18,3 +18,4 @@ coverage
 evals/.cache
 dist-demo
 dist-mcp
+evals/results/.dang-chay-*

@@ -1,0 +1,44 @@
+name: Evaluate local models
+
+# So các model mở chạy bằng Ollama trên CPU. Gắn nhãn eval-local vào pull request, hoặc chạy tay trong tab Actions.
+# Chỉ dùng sổ mẫu, không cần khóa API.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+jobs:
+  eval:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'eval-local'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ['qwen3.5:2b', 'qwen3.5:4b', 'gemma4:e2b-it-qat', 'granite4:3b']
+    env:
+      MODEL: ${{ matrix.model }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - name: Bật Ollama
+        run: |
+          docker run -d --name ollama -p 127.0.0.1:11434:11434 -e OLLAMA_NO_CLOUD=1 ollama/ollama:0.40.26
+          for i in $(seq 1 30); do curl -sf localhost:11434/api/version && break; sleep 1; done
+          docker exec ollama ollama pull "$MODEL" 2>&1 | tail -1
+          nproc; free -h
+      - run: npm run eval:assistant -- --provider ollama --model "$MODEL"
+      - if: always()
+        run: docker exec ollama ollama ps; docker stats --no-stream ollama
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ket-qua-${{ strategy.job-index }}
+          path: evals/results/assistant-*.json

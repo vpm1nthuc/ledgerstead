@@ -55,11 +55,11 @@ export default function App() {
   const [combos, setCombos] = useState<ComboRecipe[]>([]);
   const [localWorkspace, setLocalWorkspace] = useState<LocalWorkspace | null>(null);
   const [editingEntry, setEditingEntry] = useState<BookEntry | null>(null);
-  const [aiAccess, setAiAccess] = useState<AiAccess>('off');
+  const [{ access: aiAccess, isLocal: isAiLocal }, setAi] = useState<{ access: AiAccess; isLocal: boolean }>({ access: 'off', isLocal: false });
   const [assistantOpened, setAssistantOpened] = useState(false);
 
   useEffect(() => {
-    getAiAccess().then(setAiAccess);
+    getAiAccess().then(setAi);
   }, []);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -490,7 +490,7 @@ export default function App() {
             {/* Giữ lại sau lần mở đầu để không mất cuộc trò chuyện khi sang tab khác. */}
             {hasAssistant && assistantOpened && (
               <div className={activeTab === 'assistant' ? '' : 'hidden'}>
-                <AssistantTab entries={entries} profile={profile} onOpenDraft={(draft) => handleEditEntry({ id: '', status: 'draft', source: 'manual', ...draft })} />
+                <AssistantTab isLocalModel={isAiLocal} entries={entries} profile={profile} onOpenDraft={(draft) => handleEditEntry({ id: '', status: 'draft', source: 'manual', ...draft })} />
               </div>
             )}
 
